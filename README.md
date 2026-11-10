@@ -158,7 +158,7 @@
 | date | string | 是 | 最后执行日期（容器内 `toLocaleDateString()` 格式，如 `10/16/2026`；新站点留空 `""`）。当天且 status==0 时跳过 |
 | status | number | 是 | 签到状态 (0=成功, >0=连续失败次数，自动维护) |
 | pause | boolean | 是 | 是否暂停签到（站点过期时自动置 true） |
-| retry | boolean | 否 | 是否重试失败任务：<br/>`true` 失败后关闭标签页，下次执行重新进行完整流程<br/>`false` 失败后保留标签页，等待人工 VNC 处理；人工关闭该标签页后，下次执行自动将该站点标记为成功 |
+| retry | boolean | 否 | 是否重试失败任务：<br/>`true` 失败后关闭标签页，下次执行重新进行完整流程<br/>`false` 失败后保留标签页，等待人工 VNC 处理；人工关闭该标签页后，下次执行自动将该站点标记为成功<br/>**例外**：网络类错误（如 `net::ERR_NAME_NOT_RESOLVED`）不受此限制 |
 | expireDate | string | 否 | 过期日期（与 date 同格式），到期自动 pause 并发送通知 |
 | lastFailNotifyDate | string | 否 | 上次失败通知日期（自动维护，防止重复通知，无需手写） |
 | actions | array | 是 | 签到操作列表 |
@@ -311,6 +311,8 @@
 | WAIT_CHECK_INTERVAL | 2000 | 检查间隔(毫秒) |
 | OPERATION_TIMEOUT | 180000 | 操作超时(毫秒)，作用于 wait/cwait |
 | MAX_CONCURRENT_SITES | 3 | 最大并发站点数(此数值越高，chromium-vnc容器资源占用也越高) |
+| NETWORK_RETRY_COUNT | 3 | 网络类错误(net::ERR_NAME_NOT_RESOLVED 等)的站点级重试轮数，与 `retry` 配置无关 |
+| NETWORK_RETRY_INTERVAL | 5000 | 网络类错误重试基础间隔(毫秒)，按 1x/2x/4x 指数退避 |
 | GOTIFY_MSG_API | - | Gotify 通知接口 URL（POST `{title,message,priority}`），未设置则不启用 |
 | QIYEWEIXIN_MSG_API | - | 企业微信群机器人 Webhook URL（POST `{msgtype:'text',text:{content}}`），未设置则不启用 |
 
@@ -396,6 +398,8 @@ cat config/app/config.yaml
    ├─ switch/loop: 条件分支与循环
    ├─ cdp: 模拟鼠标/键盘等原生操作
    └─ check/ccheck: 验证结果
+   ※ 遇到网络类错误（net::ERR_NAME_NOT_RESOLVED、连接被拒/超时等）时整段序列自动重试，
+     不受 retry=false 限制（默认 3 轮，5s/10s 指数退避，可用 NETWORK_RETRY_COUNT/INTERVAL 调整）
     ↓
 6. 更新站点状态，date=今天
    ├─ 成功 → 关闭标签页, status=0

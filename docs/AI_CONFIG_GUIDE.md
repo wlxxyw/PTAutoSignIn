@@ -49,6 +49,7 @@
 - `retry: true`：流程失败 → **关闭标签页** → 下一轮调度重新执行完整流程。适合可全自动重试的站点；含验证码/人机验证的站点建议开启。
 - `retry: false`（或省略）：流程失败 → **保留标签页**，等待人工通过 VNC 处理。人工处理完成后**关闭该标签页**，下一轮运行时程序发现「当天失败过 + 无残留标签页」，会自动将该站点标记为成功。
 - 补充：只要浏览器中存在 URL 包含 `domain` 的标签页，该站点在该轮都会被跳过并按失败计（这正是「保留标签页等人工作业」机制的实现方式）。
+- **例外（网络类错误）**：`goto` 等步骤遇到 `net::ERR_NAME_NOT_RESOLVED`、`net::ERR_CONNECTION_*`、`net::ERR_INTERNET_DISCONNECTED` 等网络错误时，**不受 `retry: false` 限制**，程序会按 `retry: true` 的策略（关闭标签页）处理。
 
 ### 2.2 执行/跳过判定
 
@@ -87,6 +88,8 @@
 | cdp | `{method, params}` | 直接下发原生 CDP 命令（高级），见 §3.6 | CDP 报错自动重试 3 次 |
 
 > 「重试 3 次」仅针对导航/CDP 传输层错误（间隔 2s、4s 指数退避）；**页面内 JS 脚本异常不重试**，直接按 false 处理。与站点级 `retry`（下一轮重跑）是两层不同机制。
+>
+> 若导航层重试仍以**网络类错误**（`net::ERR_NAME_NOT_RESOLVED`、连接被拒/超时、断网等）失败，还会触发第三层：站点级整段 `actions` 重跑（见 §2.1 例外），与 `retry` 配置无关。
 
 ### 3.3 基础示例
 
@@ -279,6 +282,8 @@ actions:
 | OPERATION_TIMEOUT | 180000 | wait/cwait 最长等待（毫秒） |
 | WAIT_CHECK_INTERVAL | 2000 | 轮询间隔（毫秒） |
 | MAX_CONCURRENT_SITES | 3 | 同时并发处理的站点数 |
+| NETWORK_RETRY_COUNT | 3 | 网络类错误的站点级重试轮数（与 `retry` 配置无关） |
+| NETWORK_RETRY_INTERVAL | 5000 | 网络类错误重试基础间隔（毫秒，指数退避） |
 | GOTIFY_MSG_API | - | Gotify 通知接口 URL（POST `{title,message,priority}`） |
 | QIYEWEIXIN_MSG_API | - | 企业微信群机器人 Webhook（POST `{msgtype:'text',text:{content}}`） |
 

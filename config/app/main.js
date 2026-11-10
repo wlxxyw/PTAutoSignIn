@@ -5,7 +5,7 @@ import axios from 'axios';
 import yaml from 'js-yaml';
 import { log, sleep, getTodayDate } from './utils.js';
 import { BrowserManager } from './browserManager.js';
-import { ActionExecutor } from './actionExecutor.js';
+import { ActionExecutor, isNetworkError } from './actionExecutor.js';
 import { filterSites, updateSiteStatus } from './siteFilter.js';
 
 //从环境变量中获取配置
@@ -168,6 +168,7 @@ async function executeSiteActions(site, browserManager, triedToDay) {
     const actionExecutor = new ActionExecutor(site.domain, tabConnection);
 
     var totalSuccess;
+    var isNetErr;
     try {
         for (const action of site.actions) {
             const success = await actionExecutor.executeAction(action, { timeout: OPERATION_TIMEOUT, interval: WAIT_CHECK_INTERVAL });
@@ -180,6 +181,7 @@ async function executeSiteActions(site, browserManager, triedToDay) {
         totalSuccess = true;
     } catch (error) {
         log(`站点 ${site.domain} 执行失败:`, error.message);
+        isNetErr = (error && error.isNetworkError) || isNetworkError(error);
         totalSuccess = false;
     }
     //如果成功 或者设置了失败重试 则关闭标签页
@@ -188,6 +190,9 @@ async function executeSiteActions(site, browserManager, triedToDay) {
     } else if (!!site.retry) {
         await tabManager.closeTab(tabConnection, newTab.id);
         log(`站点 ${site.domain} 签到失败，关闭标签页等待重试`);
+    } else if (isNetErr) {
+        log(`站点 ${site.domain} 签到网络异常，关闭标签页等待重试`);
+        await tabManager.closeTab(tabConnection, newTab.id);
     } else {
         log(`站点 ${site.domain} 签到失败，保留标签页等待人工处理`);
     }

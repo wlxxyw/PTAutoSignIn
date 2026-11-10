@@ -1,4 +1,4 @@
-import { sleep, sleepRandom, log } from './utils.js';
+import { sleep, sleepRandom, log, isNetworkError } from './utils.js';
 
 export class ActionExecutor {
     constructor(domain, tabConnection) {
@@ -39,7 +39,11 @@ export class ActionExecutor {
                     throw new Error(`未知操作类型: ${_action.type}`);
             }
         } catch (error) {
-            throw new Error(`执行操作失败: ${error.message}`);
+            // 抛出原始错误（保留错误类型与堆栈），并附上「是否为可重试网络错误」的判断结果
+            if (error instanceof Error) {
+                error.isNetworkError = isNetworkError(error);
+            }
+            throw error;
         }
     }
 
