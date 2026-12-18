@@ -242,7 +242,7 @@ async function executeSiteActions(site, browserManager, triedToDay) {
 
 async function executeWithConcurrencyLimit(sites, browserManager, limit) {
     const results = [];
-    const executing = [];
+    const executing = new Set();
     const today = getTodayDate();
     // 防止配置成 0 或非法值时 Promise.race 永远等不到结果
     const concurrency = Math.max(1, Number(limit) || 1);
