@@ -240,7 +240,7 @@ async function executeSiteActions(site, browserManager, triedToDay) {
     return { success: totalSuccess, closeConnection: null };
 }
 
-async function executeWithConcurrencyLimit(sites, browserManager, limit) {
+async function executeWithConcurrencyLimit(tasks, browserManager, limit, onTaskDone = null) {
     const results = [];
     const executing = new Set();
     const today = getTodayDate();
@@ -248,8 +248,14 @@ async function executeWithConcurrencyLimit(sites, browserManager, limit) {
     const concurrency = Math.max(1, Number(limit) || 1);
 
     // 单个站点的执行逻辑（抽出来，方便复用和调度）
-    const runSite = async (site) => {
-        log(`开始处理站点: ${site.domain}`);
+    const runSite = async (task) => {
+        const { site, configFile } = task;
+        if (!configFile.started) {
+            configFile.started = true;
+            log(`开始执行配置文件: ${configFile.filePath} (${configFile.filteredSites.length} 个站点)`);
+        }
+
+        log(`开始处理站点: ${site.domain} (${configFile.filePath})`);
 
         const { success } = await executeSiteActions(site, browserManager, site.date === today);
 
@@ -265,14 +271,14 @@ async function executeWithConcurrencyLimit(sites, browserManager, limit) {
         return { site, success };
     };
 
-    for (const site of sites) {
+    for (const task of tasks) {
         // 如果当前并发已经到上限，等一个完成
         if (executing.size >= concurrency) {
             await Promise.race(executing);
         }
 
         // 创建一个包装 Promise，完成后自动从池中移除
-        const p = runSite(site)
+        const p = runSite(task)
             .then((value) => {
                 results.push({ status: 'fulfilled', value });
             })
@@ -280,7 +286,14 @@ async function executeWithConcurrencyLimit(sites, browserManager, limit) {
                 log('站点执行出错:', reason);
                 results.push({ status: 'rejected', reason });
             })
-            .finally(() => {
+            .finally(async () => {
+                try {
+                    if (onTaskDone) {
+                        await onTaskDone(task);
+                    }
+                } catch (callbackError) {
+                    log('站点完成回调执行出错:', callbackError);
+                }
                 executing.delete(p);   // ← 关键：完成后立刻让位
             });
 
@@ -341,13 +354,27 @@ async function main() {
         password: SUPERVISORD_PASSWORD
     });
 
-    // 依次执行每个配置文件，每份配置文件执行完毕后立即保存该文件
+    // 将所有配置文件的站点合并到同一个全局并发池，避免慢站点阻塞其他配置文件
+    const siteTasks = [];
     for (const configFile of executableConfigFiles) {
-        log(`开始执行配置文件: ${configFile.filePath} (${configFile.filteredSites.length} 个站点)`);
-        await executeWithConcurrencyLimit(configFile.filteredSites, browserManager, MAX_CONCURRENT_SITES, browserWasRunning);
-        saveConfig(configFile);
-        log(`配置文件执行完毕: ${configFile.filePath}`);
+        configFile.pendingSites = configFile.filteredSites.length;
+        configFile.started = false;
+        for (const site of configFile.filteredSites) {
+            siteTasks.push({ site, configFile });
+        }
     }
+
+    const onTaskDone = (task) => {
+        const { configFile } = task;
+        configFile.pendingSites--;
+        if (configFile.pendingSites === 0) {
+            // 该配置文件中的全部站点执行完成，立即保存到原路径
+            saveConfig(configFile);
+            log(`配置文件执行完毕: ${configFile.filePath}`);
+        }
+    };
+
+    await executeWithConcurrencyLimit(siteTasks, browserManager, MAX_CONCURRENT_SITES, onTaskDone);
 
     await browserManager.closeAll();
 
