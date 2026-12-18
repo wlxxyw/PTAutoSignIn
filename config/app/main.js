@@ -3,9 +3,9 @@
 import fs from 'fs';
 import axios from 'axios';
 import yaml from 'js-yaml';
-import { log, sleep, getTodayDate } from './utils.js';
+import { log, sleep, getTodayDate, isNetworkError } from './utils.js';
 import { BrowserManager } from './browserManager.js';
-import { ActionExecutor, isNetworkError } from './actionExecutor.js';
+import { ActionExecutor } from './actionExecutor.js';
 import { filterSites, updateSiteStatus } from './siteFilter.js';
 
 //从环境变量中获取配置
@@ -20,7 +20,7 @@ const GOTIFY_MSG_API = process.env.GOTIFY_MSG_API;
 const QIYEWEIXIN_MSG_API = process.env.QIYEWEIXIN_MSG_API;
 //固定的配置
 const configFile = './config.yaml';
-const SUPERVISORD_PROCESS_NAME = 'chrome';
+const SUPERVISORD_PROCESS_NAME = 'browser';
 
 // 浏览器启动检查参数
 const STARTUP_RETRY_COUNT = 5;
@@ -204,6 +204,8 @@ async function executeWithConcurrencyLimit(sites, browserManager, limit) {
     const results = [];
     const executing = [];
     const today = getTodayDate();
+    // 防止配置成 0 或非法值时 Promise.race 永远等不到结果
+    const concurrency = Math.max(1, Number(limit) || 1);
 
     // 单个站点的执行逻辑（抽出来，方便复用和调度）
     const runSite = async (site) => {
@@ -225,7 +227,7 @@ async function executeWithConcurrencyLimit(sites, browserManager, limit) {
 
     for (const site of sites) {
         // 如果当前并发已经到上限，等一个完成
-        if (executing.size >= limit) {
+        if (executing.size >= concurrency) {
             await Promise.race(executing);
         }
 

@@ -193,7 +193,7 @@ export class ActionExecutor {
                 }
             }
         }else if(!!currentLoop.check || !!currentLoop.ccheck){ //模式二：条件循环
-            const maxTimes = Number(currentLoop.maxTimes) || 100; 
+            const loopMaxTimes = Number(currentLoop.maxTimes) || 100; 
             const currentLoopCheck = this.#normalizeAction(!!currentLoop.check ? {check: currentLoop.check} : {ccheck: currentLoop.ccheck});
             let count = 0;
             while (true) {
@@ -220,7 +220,7 @@ export class ActionExecutor {
                         }
                     }
                 }
-                if(count > maxTimes){
+                if(count > loopMaxTimes){
                     log(`${domain} loop 次数过多！！`);
                     break;
                 }
@@ -245,6 +245,7 @@ export class ActionExecutor {
     }
 
     async #executeWithRetry(fn, retries = 3, interval = 1000, extract) {
+        retries = Math.min(Math.max(1, Number(retries) || 3), 10);
         for (let i = 0; i < retries; i++) {
             try {
                 var result = await fn();
@@ -261,6 +262,7 @@ export class ActionExecutor {
     }
 
     async #executeUntilTrue(fn, timeout = 180000, interval = 1000, extract) {
+        timeout = Math.min(Math.max(60000, Number(timeout) || 180000), 300000);
         let startTime = Date.now();
         while (Date.now() - startTime < timeout) {
             try {
@@ -283,13 +285,18 @@ export class ActionExecutor {
             return false;
             //throw new Error(`脚本执行错误: ${result.exceptionDetails.text}`);
         }
-        if (result && result.result) {
-            if (Object.prototype.hasOwnProperty.call(result.result, "value")) {
-                return result.result.value;
+        if (!result || !result.result) return false;
+
+        const _result = result.result;
+        // 无返回值（undefined）也算成功
+        if (_result.type === 'undefined') {
+            return true;
         }
+        if (Object.prototype.hasOwnProperty.call(_result, "value")) {
+            return _result.value;
+        }
+        // 例如 type: 'object' 但 value 是 undefined 时也可能到这
         return undefined;
-        }
-        return false;
     }
 
     #resolveParam(params) {
