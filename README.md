@@ -73,8 +73,11 @@
 ├── chromium-vnc/              # Chromium 浏览器容器
 │   ├── Dockerfile             # 浏览器容器构建配置
 │   ├── supervisord.conf       # 进程管理配置
-│   ├── start_chromium.sh      # 浏览器 启动脚本
-│   └── start_vnc.sh           # VNC 启动脚本
+│   ├── start_fluxbox.sh       # 窗口管理器 启动脚本
+│   ├── start_browser.sh       # 浏览器 启动脚本
+│   ├── start_vnc.sh           # VNC 启动脚本
+│   ├── start.sh               # 容器启动脚本
+│   └── fluxbox-menu           # fluxbox 的右键菜单配置模板
 ├── crontab/                   # 定时任务容器
 │   ├── Dockerfile             # 定时任务容器构建配置
 │   ├── crontab.default        # 定时任务配置示例
@@ -83,10 +86,9 @@
 │   ├── Dockerfile
 │   └── src/server.py          # Flask + ddddocr 识别服务
 └── config/                    # docker-compose 挂载的文件
-    ├── fluxbox-menu           # fluxbox 的右键菜单配置， 增加 浏览器 的启动
     ├── crontab                # 定时任务定义
-    ├── init.d/                # 定时任务容器初始化脚本 详见crontab/start.sh 内逻辑
-    │   └── 01_INIT_ENV.sh     # 安装软件， 初始化 /app 目录下nodejs项目依赖
+    ├── init.d/                # 自定义初始化脚本目录（manager 与 chromium-vnc 容器均支持，按文件名顺序执行可执行脚本, 这里仅挂载给manager容器）
+    │   └── 01_INIT_ENV.sh     # 安装软件， 初始化 /app 目录下nodejs项目依赖（manager 容器）
     └── app/                   # nodejs 脚本
         ├── package.json       # 依赖配置
         ├── package-lock.json  # 依赖锁配置文件
@@ -114,8 +116,9 @@
 - 支持 9 种操作类型：goto、action、wait、cwait、check、ccheck、switch、loop、cdp
 - 脚本在页面上下文中以原生 JavaScript（支持 async/await）执行
 - 支持 `$ctx` 上下文：action 返回的对象会合并进 `$ctx`，供后续脚本与 cdp 的 `{{}}` 占位符引用
-- wait/cwait 超时控制（默认 180 秒，`OPERATION_TIMEOUT`）
-- goto/CDP 传输错误 3 次重试（指数退避）
+- wait/cwait 超时控制（默认 180 秒，`OPERATION_TIMEOUT`；实际生效范围限制为 60~300 秒）
+- goto/CDP 等传输错误默认重试 3 次（重试次数限制 1~10 次，间隔指数退避）
+- 条件循环 `loop` 支持 `maxTimes`（默认 100）；`switch`/`loop` 内 action 失败同样会使站点失败
 
 ### 3. SiteFilter
 
@@ -158,7 +161,7 @@
 | date | string | 是 | 最后执行日期（容器内 `toLocaleDateString()` 格式，如 `10/16/2026`；新站点留空 `""`）。当天且 status==0 时跳过 |
 | status | number | 是 | 签到状态 (0=成功, >0=连续失败次数，自动维护) |
 | pause | boolean | 是 | 是否暂停签到（站点过期时自动置 true） |
-| retry | boolean | 否 | 是否重试失败任务：<br/>`true` 失败后关闭标签页，下次执行重新进行完整流程<br/>`false` 失败后保留标签页，等待人工 VNC 处理；人工关闭该标签页后，下次执行自动将该站点标记为成功<br/>**例外**：网络类错误（如 `net::ERR_NAME_NOT_RESOLVED`）不受此限制 |
+| retry | boolean | 否 | 是否重试失败任务：<br/>`true` 失败后关闭标签页，下次执行重新进行完整流程<br/>`false` 失败后保留标签页，等待人工 VNC 处理；人工关闭该标签页后，下次执行自动将该站点标记为成功<br/>**例外**：网络类错误（如 `net::ERR_NAME_NOT_RESOLVED`、连接被拒/超时等）即使 `retry: false` 也会关闭标签页，按失败计数并在下一轮定时任务中重试（本轮不会额外重跑） |
 | expireDate | string | 否 | 过期日期（与 date 同格式），到期自动 pause 并发送通知 |
 | lastFailNotifyDate | string | 否 | 上次失败通知日期（自动维护，防止重复通知，无需手写） |
 | actions | array | 是 | 签到操作列表 |
@@ -171,12 +174,12 @@
 |------|------|----------|
 | `goto` | 导航到指定 URL（不等待页面加载完成，之后必须用 wait/cwait 等待） | 导航报错自动重试 3 次（指数退避） |
 | `action` | 执行原生 JavaScript。返回对象会合并进 `$ctx` | 不返回(undefined)或返回对象=成功；返回 false/抛异常=站点失败 |
-| `wait` | 轮询等待 CSS 选择器命中元素（默认间隔 2s，超时 180s） | 超时则站点失败 |
+| `wait` | 轮询等待 CSS 选择器命中元素（默认间隔 2s，超时 180s；`OPERATION_TIMEOUT` 实际生效范围 60~300s） | 超时则站点失败 |
 | `cwait` | 轮询执行自定义 JS，返回 true 通过（支持 await） | 超时则站点失败 |
 | `check` | 检查 CSS 选择器元素是否存在（单次判定） | 不存在则站点失败 |
 | `ccheck` | 执行自定义 JS，返回 false 则站点失败（单次判定，用于最终校验"签到成功"等） | 返回 false/抛异常=站点失败 |
 | `switch` | 条件分支：按序检查各 case 的 check/ccheck，命中第一个执行其 actions 后结束 | 全部不命中则直接通过（相当于可选分支） |
-| `loop` | 循环：`times: N` 定次循环，或 check/ccheck 条件循环（条件为 true 继续，上限 100 次） | 循环内 action 失败则站点失败 |
+| `loop` | 循环：`times: N` 定次循环，或 check/ccheck 条件循环（条件为 true 继续；可用 `maxTimes` 指定上限，默认 100） | 循环内 action 失败则站点失败 |
 | `cdp` | 直接下发原生 CDP 命令（如 `Input.dispatchMouseEvent` 模拟鼠标），params 支持 `{{key}}` 引用 `$ctx` | CDP 报错自动重试 3 次 |
 
 > 注意：页面脚本异常（语法错误、选择器不存在等）不会单独报错，而是被当作"返回 false"处理，`wait/cwait` 会继续轮询直到超时，`check/ccheck/action` 直接判定失败。排错时请优先检查脚本本身。
@@ -227,6 +230,7 @@
 # 条件循环：轨迹点未消费完则继续（返回 true 继续循环）
 - loop:
     ccheck: return !!$ctx.path0;
+    maxTimes: 100
     actions:
       - cdp:
           method: Input.dispatchMouseEvent
@@ -302,21 +306,36 @@
 | SCREEN_WIDTH | 1366 | 屏幕宽度 |
 | SCREEN_HEIGHT | 768 | 屏幕高度 |
 | SCREEN_DEPTH | 16 | 颜色深度 |
-| VNC_PASS | superpass123! | VNC 密码,用于远程控制浏览器（务必修改） |
+| UID | 0 | 容器内进程运行用户的 UID：`0` 为 root；非 0 时自动使用/创建对应用户，并以该用户运行 Xvfb、fluxbox、VNC 和 Chromium |
+| BROWSER_USER | browser | 仅当 `UID` 非 0 且系统中无该 UID 时，用于创建用户的候选用户名；若重名则回退为 `user<UID>` |
+| VNC_PASS | superpass123! | VNC 密码，用于远程控制浏览器（务必修改）。注意：镜像自身默认值为空（无认证），`docker-compose.yml` 示例显式设置为 `superpass123!` |
+
+> 浏览器启动脚本按 `ALL_PROXY` > `HTTPS_PROXY` > `HTTP_PROXY` 的顺序读取代理环境变量并传给 Chromium。
+> 若非 root 运行（`UID` 非 0），运行用户 HOME 会变为 `/home/<用户名>`，持久化数据目录为 `/home/<用户名>/.config/chromium`，需同步调整 `docker-compose.yml` 中的挂载路径。
 
 ### manager 容器
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | WAIT_CHECK_INTERVAL | 2000 | 检查间隔(毫秒) |
-| OPERATION_TIMEOUT | 180000 | 操作超时(毫秒)，作用于 wait/cwait |
-| MAX_CONCURRENT_SITES | 3 | 最大并发站点数(此数值越高，chromium-vnc容器资源占用也越高) |
-| NETWORK_RETRY_COUNT | 3 | 网络类错误(net::ERR_NAME_NOT_RESOLVED 等)的站点级重试轮数，与 `retry` 配置无关 |
-| NETWORK_RETRY_INTERVAL | 5000 | 网络类错误重试基础间隔(毫秒)，按 1x/2x/4x 指数退避 |
+| OPERATION_TIMEOUT | 180000 | 操作超时(毫秒)，作用于 wait/cwait；实际生效范围限制为 60000~300000 |
+| MAX_CONCURRENT_SITES | 3 | 最大并发站点数(此数值越高，chromium-vnc容器资源占用也越高)；非法值/0 回退为 1 |
 | GOTIFY_MSG_API | - | Gotify 通知接口 URL（POST `{title,message,priority}`），未设置则不启用 |
 | QIYEWEIXIN_MSG_API | - | 企业微信群机器人 Webhook URL（POST `{msgtype:'text',text:{content}}`），未设置则不启用 |
 
 通知触发时机：①浏览器启动失败 ②存在站点过期 ③站点签到失败且当前时间已过 12 点、当日未通知过。
+
+## chromium-vnc 启动与自定义初始化
+
+`chromium-vnc` 容器入口为 `/start.sh`，启动流程如下：
+
+1. 根据 `UID` 确定运行用户：`0` 使用 root，非 0 时使用已有 UID 对应用户或自动创建用户（加入 root 组），并准备 `HOME` 目录及 `.config/chromium`、`.cache`、`.fluxbox` 等子目录。
+2. 首次启动时若 `~/.fluxbox/menu` 不存在，则复制镜像内置菜单模板 `/usr/local/share/fluxbox_menu`（来自 `chromium-vnc/fluxbox-menu`，包含 xterm 与 chromium 启动项）。
+3. 创建并授权 `~/.vncpwd`，向 `/run/init.env` 写入 `SUPERVISOR_RUN_USER`、`SUPERVISOR_RUN_HOME`。
+4. 按文件名顺序执行 `/init.d` 下所有可执行文件作为自定义初始化脚本（支持挂载覆盖）；每个脚本执行前后都会重新加载 `/run/init.env`，脚本也可修改该文件调整后续运行用户/HOME。
+5. 启动 `supervisord`，以准备好的用户运行 Xvfb、fluxbox、x0vncserver 和 browser。`start_fluxbox.sh` 与 `start_vnc.sh` 会显式等待 X display `:99` 就绪（最多 30 秒，超时退出由 supervisord 重启）；`start_browser.sh` 会在启动前清理残留的 Chromium `SingletonLock`，并支持上述代理环境变量。
+
+> supervisor 中的浏览器进程名已由 `chrome` 改为 `browser`；`start_chromium.sh` 已重命名为 `start_browser.sh`；原 `config/fluxbox-menu` 已移除，改为镜像内置模板 `chromium-vnc/fluxbox-menu`。升级时如有脚本或菜单引用旧名称/旧路径需同步修改。
 
 ## 快速开始
 
@@ -340,7 +359,7 @@ docker-compose up -d
 仅首次使用或站点认证信息过期时需要：
 
 使用 VNC 客户端连接到 `localhost:5900`，密码为 `superpass123!`（docker-compose.yml 中的 `VNC_PASS`），打开浏览器访问站点进行认证操作。
-认证信息（cookie/session 等）会保留在 chromium-vnc 容器挂载的 `./config/chromium-data`（容器内 `/root/.config/chromium`）下。
+认证信息（cookie/session 等）会保留在 chromium-vnc 容器挂载的 `./config/chromium-data` 下（默认 `UID=0` 时对应容器内 `/root/.config/chromium`；若使用非 root `UID`，对应容器内 `/home/<用户名>/.config/chromium`，需要相应调整挂载路径）。
 
 ### 4. 触发签到任务
 
@@ -398,8 +417,9 @@ cat config/app/config.yaml
    ├─ switch/loop: 条件分支与循环
    ├─ cdp: 模拟鼠标/键盘等原生操作
    └─ check/ccheck: 验证结果
-   ※ 遇到网络类错误（net::ERR_NAME_NOT_RESOLVED、连接被拒/超时等）时整段序列自动重试，
-     不受 retry=false 限制（默认 3 轮，5s/10s 指数退避，可用 NETWORK_RETRY_COUNT/INTERVAL 调整）
+   ※ 遇到网络类错误（net::ERR_NAME_NOT_RESOLVED、连接被拒/超时等）时，即使 retry=false
+     也会关闭标签页并按失败计数，不受 retry=false 的人工兜底限制；本轮不会额外重跑，
+     等待下一轮定时任务调度时重试
     ↓
 6. 更新站点状态，date=今天
    ├─ 成功 → 关闭标签页, status=0

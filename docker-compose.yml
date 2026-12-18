@@ -17,14 +17,14 @@ services:
     container_name: chromium-vnc
     environment:
       <<: *common-variables
+      UID: 1000 # 以非root用户运行
     ports:
       - "5900:5900"
     volumes:
       - '/etc/hosts:/etc/hosts:ro'
       - '/etc/timezone:/etc/timezone:ro'
-      - '/etc/localtime:/etc/localtime:ro'
-      - './config/fluxbox-menu:/root/.fluxbox/menu:ro' # 桌面右键菜单      
-      - './config/chromium-data:/root/.config/chromium:rw' # alpine 的 chromium 包含wrapper 指定了用户数据目录, 必须使用该路径(除非以非root用户执行)
+      - '/etc/localtime:/etc/localtime:ro'   
+      - './config/chromium-data:/home/browser/.config/chromium:rw' # alpine 的 chromium 包含wrapper 指定了用户数据目录($HOME/.config/chromium)
     restart: unless-stopped
 
   manager:
