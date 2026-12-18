@@ -79,7 +79,7 @@
 | 类型 | 数据 | 语义 | 失败/超时行为 |
 |------|------|------|---------------|
 | goto | URL 字符串 | 导航到指定页面。**不等待页面加载完成**，之后必须用 wait/cwait 等待 | 导航报错自动重试 3 次（指数退避），仍失败则站点失败 |
-| wait | CSS 选择器 | 轮询直到选择器命中元素（默认间隔 2s，超时 180s） | 超时则站点失败 |
+| wait | CSS 选择器 | 轮询直到选择器命中元素（默认间隔 2s，超时默认 180s；`OPERATION_TIMEOUT` 实际生效范围 60~300s） | 超时则站点失败 |
 | cwait | JS 脚本 | 轮询直到脚本 `return true` | 同 wait；返回 false/抛异常都视为「还没就绪」 |
 | check | CSS 选择器 | 检查元素是否存在（单次判定） | 不存在则站点失败 |
 | ccheck | JS 脚本 | `return true` 通过；`return false` 站点失败（单次判定，常用于最终校验） | 返回 false/抛异常则站点失败 |
@@ -88,9 +88,9 @@
 | loop | 对象 | 循环，见 §3.5 | 循环内 action 失败则站点失败 |
 | cdp | `{method, params}` | 直接下发原生 CDP 命令（高级），见 §3.6 | CDP 报错自动重试 3 次 |
 
-> 「重试 3 次」仅针对导航/CDP 传输层错误（间隔 2s、4s 指数退避）；**页面内 JS 脚本异常不重试**，直接按 false 处理。与站点级 `retry`（下一轮重跑）是两层不同机制。
+> 「重试 3 次」仅针对导航/CDP 传输层错误（间隔 2s、4s 指数退避，重试次数内部限制在 1~10 次）；**页面内 JS 脚本异常不重试**，直接按 false 处理。与站点级 `retry`（下一轮重跑）是两层不同机制。
 >
-> 若导航层重试仍以**网络类错误**（`net::ERR_NAME_NOT_RESOLVED`、连接被拒/超时、断网等）失败，还会触发第三层：站点级整段 `actions` 重跑（见 §2.1 例外），与 `retry` 配置无关。
+> 若导航层重试仍以**网络类错误**（`net::ERR_NAME_NOT_RESOLVED`、连接被拒/超时、断网等）失败，按 §2.1 例外处理：关闭标签页并计入失败，等待下一轮定时任务重试，本轮不会自动重跑整段 `actions`。
 
 ### 3.3 基础示例
 
@@ -128,25 +128,26 @@ actions:
 
 ### 3.5 loop 循环
 
-两种模式（二选一）：
+两种模式（二选一，`times` 与 `check/ccheck` 不要同时写）：
 
 ```yaml
-# 模式一：固定次数
+# 模式一：固定次数（times 必须是非负整数）
 - loop:
     times: 3
     actions:
       - action: |
           /* 重复执行 3 次 */
 
-# 模式二：条件循环（前测：check/ccheck 返回 true 则继续循环，false 结束）,循环次数不会超过maxTimes(默认100)
+# 模式二：条件循环（每轮先检查 check/ccheck，返回 true 则执行 actions 并继续，false 结束）
 - loop:
     ccheck: return !!$ctx.path0;
-    maxTimes: 100;
+    maxTimes: 100
     actions:
       - action: |
           /* 每轮可更新 $ctx，直至条件不再满足 */
 ```
 
+- 条件循环可用 `maxTimes` 指定最大轮数（默认 100）；注意实现中在每轮执行完 `actions` 后才判断 `count > maxTimes` 退出，因此最多可能执行 `maxTimes + 1` 轮，请按需留出余量
 - 循环内任何 action 失败 → 整个站点失败
 
 ### 3.6 cdp 高级指令
@@ -280,11 +281,9 @@ actions:
 
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
-| OPERATION_TIMEOUT | 180000 | wait/cwait 最长等待（毫秒） |
+| OPERATION_TIMEOUT | 180000 | wait/cwait 最长等待（毫秒），实际生效范围限制为 60000~300000 |
 | WAIT_CHECK_INTERVAL | 2000 | 轮询间隔（毫秒） |
-| MAX_CONCURRENT_SITES | 3 | 同时并发处理的站点数 |
-| NETWORK_RETRY_COUNT | 3 | 网络类错误的站点级重试轮数（与 `retry` 配置无关） |
-| NETWORK_RETRY_INTERVAL | 5000 | 网络类错误重试基础间隔（毫秒，指数退避） |
+| MAX_CONCURRENT_SITES | 3 | 同时并发处理的站点数（非法值/0 回退为 1） |
 | GOTIFY_MSG_API | - | Gotify 通知接口 URL（POST `{title,message,priority}`） |
 | QIYEWEIXIN_MSG_API | - | 企业微信群机器人 Webhook（POST `{msgtype:'text',text:{content}}`） |
 

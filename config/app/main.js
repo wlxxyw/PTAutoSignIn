@@ -1,6 +1,7 @@
 #!/usr/bin/node
 
 import fs from 'fs';
+import path from 'path';
 import axios from 'axios';
 import yaml from 'js-yaml';
 import { log, sleep, getTodayDate, isNetworkError } from './utils.js';
@@ -19,31 +20,63 @@ const MAX_CONCURRENT_SITES = parseInt(process.env.MAX_CONCURRENT_SITES || '3');
 const GOTIFY_MSG_API = process.env.GOTIFY_MSG_API;
 const QIYEWEIXIN_MSG_API = process.env.QIYEWEIXIN_MSG_API;
 //固定的配置
-const configFile = './config.yaml';
+const configDir = './config';
 const SUPERVISORD_PROCESS_NAME = 'browser';
 
 // 浏览器启动检查参数
 const STARTUP_RETRY_COUNT = 5;
 const STARTUP_RETRY_INTERVAL_MS = 2000;
 
-function loadConfig() {
+function loadConfigFile(filePath) {
     try {
-        const data = fs.readFileSync(configFile, 'utf8');
+        const data = fs.readFileSync(filePath, 'utf8');
         try {
-            return yaml.load(data);
+            const config = yaml.load(data);
+            if (!Array.isArray(config)) {
+                log(`配置文件 ${filePath} 格式错误，已跳过`);
+                return null;
+            }
+            return { filePath, config };
         } catch (parseError) {
-            log('解析YAML时发生错误:', parseError);
-            return [];
+            log(`解析配置文件 ${filePath} 时发生错误:`, parseError);
+            return null;
         }
     } catch (err) {
-        log('读取文件时发生错误:', err);
-        return [];
+        log(`读取配置文件 ${filePath} 时发生错误:`, err);
+        return null;
     }
 }
 
-function saveConfig(configJson) {
-    fs.writeFileSync(configFile, yaml.dump(configJson));
-    log('配置已保存');
+// 扫描 configDir 下所有 yaml/yml 配置文件（仅一层，不递归子目录）
+function loadAllConfigs() {
+    let entries;
+    try {
+        entries = fs.readdirSync(configDir, { withFileTypes: true });
+    } catch (err) {
+        log(`读取配置目录 ${configDir} 时发生错误:`, err);
+        return [];
+    }
+
+    const fileNames = entries
+        .filter(entry => entry.isFile() && ['.yaml', '.yml'].includes(path.extname(entry.name).toLowerCase()))
+        .map(entry => entry.name)
+        .sort();
+
+    const configFiles = [];
+    for (const fileName of fileNames) {
+        const filePath = path.join(configDir, fileName);
+        const loaded = loadConfigFile(filePath);
+        if (loaded) {
+            configFiles.push(loaded);
+        }
+    }
+    return configFiles;
+}
+
+// 始终保存到读取时的同一个文件路径
+function saveConfig(configFile) {
+    fs.writeFileSync(configFile.filePath, yaml.dump(configFile.config));
+    log(`配置已保存: ${configFile.filePath}`);
 }
 
 async function testConnection(url) {
@@ -261,25 +294,41 @@ async function executeWithConcurrencyLimit(sites, browserManager, limit) {
 async function main() {
     log('开始执行自动签到任务');
 
-    let config = loadConfig();
-    if (!Array.isArray(config)) {
-        log('配置格式错误');
+    // 先读取所有配置文件
+    const configFiles = loadAllConfigs();
+    if (configFiles.length === 0) {
+        log(`配置目录 ${configDir} 中没有可用的配置文件`);
         return;
     }
 
-    const { filteredSites, configChanged } = filterSites(config);
-    if (configChanged) {
-        await sendNotification("任务过期-存在站点任务过期，请注意检查！");
-        saveConfig(config);
+    // 统一筛选检查所有配置文件，并记录每份配置待执行的站点
+    let hasExpiredConfig = false;
+    const executableConfigFiles = [];
+    for (const configFile of configFiles) {
+        const { filteredSites, configChanged } = filterSites(configFile.config);
+        if (configChanged) {
+            hasExpiredConfig = true;
+            saveConfig(configFile);
+        }
+        configFile.filteredSites = filteredSites;
+        if (filteredSites.length > 0) {
+            executableConfigFiles.push(configFile);
+        }
     }
 
-    if (filteredSites.length === 0) {
+    if (hasExpiredConfig) {
+        await sendNotification("任务过期-存在站点任务过期，请注意检查！");
+    }
+
+    const totalSites = executableConfigFiles.reduce((sum, file) => sum + file.filteredSites.length, 0);
+    if (totalSites === 0) {
         log('没有需要执行的站点');
         return;
     }
 
-    log(`找到 ${filteredSites.length} 个需要执行的站点`);
+    log(`从 ${configFiles.length} 个配置文件中共找到 ${totalSites} 个需要执行的站点`);
 
+    // 所有配置文件筛选完成后再判断是否需要打开浏览器
     const browserWasRunning = await testConnection(BROWSER_CDP);
     if (!browserWasRunning) {
         log('CDP 连接失败，尝试启动浏览器');
@@ -292,18 +341,23 @@ async function main() {
         password: SUPERVISORD_PASSWORD
     });
 
-    await executeWithConcurrencyLimit(filteredSites, browserManager, MAX_CONCURRENT_SITES, browserWasRunning);
-
-    saveConfig(config);
+    // 依次执行每个配置文件，每份配置文件执行完毕后立即保存该文件
+    for (const configFile of executableConfigFiles) {
+        log(`开始执行配置文件: ${configFile.filePath} (${configFile.filteredSites.length} 个站点)`);
+        await executeWithConcurrencyLimit(configFile.filteredSites, browserManager, MAX_CONCURRENT_SITES, browserWasRunning);
+        saveConfig(configFile);
+        log(`配置文件执行完毕: ${configFile.filePath}`);
+    }
 
     await browserManager.closeAll();
 
+    // 所有配置文件执行完毕后再统一判断是否需要关闭浏览器
     if (!browserWasRunning) { //浏览器是本次打开的
-        if (filteredSites.filter(site => site.status !== 0 && !site.retry).length == 0) { //没有 失败就保持页面的站点
+        const allFilteredSites = executableConfigFiles.flatMap(file => file.filteredSites);
+        if (allFilteredSites.filter(site => site.status !== 0 && !site.retry).length == 0) { //没有 失败就保持页面的站点
             log('浏览器是本次打开的,且无失败不重试的站点，尝试停止浏览器');
             await stopBrowser();
         }
-
     }
     log('自动签到任务完成');
 }

@@ -6,7 +6,8 @@
 
 - **零驱动、零框架依赖**：无需安装 WebDriver/chromedriver，也无需下载 Playwright/Selenium 自带的浏览器二进制，彻底告别"驱动版本与浏览器不匹配"的折腾。调度程序直接通过原生 CDP 协议控制浏览器，Node 侧仅依赖 axios、ws、js-yaml 三个包，全链路 Docker 化，一条命令部署。
 - **真实浏览器、多标签并发**：运行带图形界面的完整 Chromium（非无头模式），天然具备真实浏览器指纹，有效绕过 Cloudflare 等风控；每个站点独占一个标签页，上下文隔离，多站点并发执行互不干扰；浏览器、任务调度、验证码 OCR 拆分为独立容器，进程职责清晰、故障隔离。
-- **配置零密码**：`config.yaml` 只描述"访问哪个页面、执行什么操作"，不存放任何账号、密码或密钥；登录凭证（cookie/session）保存在持久化浏览器 Profile 中，仅需首次通过 VNC 人工登录，之后长期复用，凭证与流程配置彻底分离。
+- **配置零密码**：配置目录下的 YAML 文件只描述"访问哪个页面、执行什么操作"，不存放任何账号、密码或密钥；登录凭证（cookie/session）保存在持久化浏览器 Profile 中，仅需首次通过 VNC 人工登录，之后长期复用，凭证与流程配置彻底分离。
+- **多配置文件支持**：站点较多时可按站点类型、来源等拆分为多个 YAML 文件放入配置目录，程序自动扫描并依次执行，每份配置文件执行完成后立即保存，无需把全部站点堆在一个 `config.yaml` 里。
 - **可安装浏览器扩展**：有界面的完整 Chromium 支持通过 VNC 安装扩展（如 Cookie-Cloud 同步Cookie插件，SmartProxy 控制某些站点使用代理等) 。
 - **可定制通知模块**：内置 Gotify 与企业微信群机器人双通道，浏览器启动失败、站点过期、签到失败等关键事件自动推送；通知逻辑收敛在 `sendNotification()` 一个函数内，扩展 Bark/Telegram/邮件等渠道只需加一段类似的 POST。
 - **多层自动重试 + 人工兜底**：动作级（goto/CDP 传输错误指数退避重试 3 次）、站点级（失败自动关闭标签页，下轮重跑完整流程）、调度级（crontab 周期触发）三层兜底；自动化搞不定时保留标签页等 VNC 人工处理，处理完自动标记成功。
@@ -98,7 +99,8 @@
         ├── siteFilter.js      # 站点筛选逻辑
         ├── utils.js           # 工具函数
         ├── config.example.yaml# 配置示例（含多种站点实战模板）
-        └── config.yaml        # 实际运行配置（由 config.example.yaml 复制而来）
+        └── config/            # 实际运行配置目录（configDir，自动扫描其中的 *.yaml / *.yml，仅一层）
+            └── *.yaml/*.yml   # 实际运行配置（可由 config.example.yaml 复制或拆分而来）
 ```
 
 ## NodeJS项目 核心模块说明
@@ -131,9 +133,22 @@
 
 > 完整的字段语义、9 种操作类型详解、编写模板与 AI 提示词见 **[docs/AI_CONFIG_GUIDE.md](docs/AI_CONFIG_GUIDE.md)**。
 
+### 配置文件目录（configDir）
+
+程序使用 `configDir = ./config`（容器内为 `/app/config`，对应宿主机 `config/app/config/`）代替单一配置文件，支持同时管理多个配置文件：
+
+- 自动扫描 `configDir` 下所有 `.yaml` 和 `.yml` 文件（**仅扫描一层，不递归子目录**，忽略其他扩展名；按文件名排序执行）
+- 每份配置文件的内容格式与原来的单文件配置完全一致，顶层必须是站点数组（`- domain: ...`）
+- 先读取并筛选全部配置文件，再统一判断是否需要启动浏览器
+- 按配置文件依次执行站点；**某份配置文件内的全部站点执行完成后，立即保存该配置文件**
+- 读取与保存使用同一份记录的路径，保存时始终写回原文件（`.yml` 仍保存为 `.yml`）
+- 全部配置文件执行完毕后，再统一判断是否关闭浏览器
+- 某个文件 YAML 解析失败或顶层不是数组时，会记录日志并跳过该文件，不影响其他配置文件
+- 站点过期被自动设为 `pause: true` 时，也会立即保存对应到该站点的配置文件并发送通知
+
 ### 配置文件格式
 
-复制 `config/app/config.example.yaml` 为 `config/app/config.yaml` 并修改配置：
+复制 `config/app/config.example.yaml` 到 `config/app/config/` 目录并修改配置（可拆分为多个 YAML 文件）：
 
 ```yaml
 - domain: "example.org"            # 站点域名（仅主机名，用于标签页匹配）
@@ -342,11 +357,13 @@
 
 ### 1. 配置站点
 
-复制并编辑示例配置：
+创建配置目录并复制、编辑示例配置：
 
 ```bash
-cp config/app/config.example.yaml config/app/config.yaml
-# 编辑 config.yaml 添加签到站点配置（可交给 AI 生成，见 docs/AI_CONFIG_GUIDE.md）
+mkdir -p config/app/config
+cp config/app/config.example.yaml config/app/config/example.yaml
+# 编辑 config/app/config/config.yaml 添加签到站点配置（可交给 AI 生成，见 docs/AI_CONFIG_GUIDE.md）
+# 站点较多时可拆分为 config/app/config/ 下的多个 .yaml / .yml 文件（不扫描子目录）
 ```
 
 ### 2. 启动容器
@@ -381,8 +398,8 @@ docker exec -it manager sh -c "cd /app && node ./main.js"
 ```bash
 # 查看调度容器日志
 docker-compose logs -f manager
-# 或者查看配置文件 的date/status值
-cat config/app/config.yaml
+# 或者查看配置文件中各站点的 date/status 值
+cat config/app/config/*.yaml config/app/config/*.yml 2>/dev/null
 ```
 
 ### 7. VNC 连接（人工处理）
@@ -394,18 +411,19 @@ cat config/app/config.yaml
 ## 业务流程
 
 ```
-1. 读取配置文件 (config.yaml)
+1. 扫描并读取配置目录 (configDir=./config) 下所有 yaml/yml 配置文件（仅一层）
     ↓
-2. 筛选待签到站点
-   ├─ expireDate 已过期 (自动将 pause 设为 true)
+2. 统一筛选所有配置文件中的待签到站点
+   ├─ expireDate 已过期 (自动将 pause 设为 true，并立即保存对应配置文件)
    ├─ pause=false (仅操作未暂停的站点)
    └─  date≠今天 或 status≠0 (今天未执行的站点会进行操作/今天执行出错的站点会再次进行操作)
     ↓
-3. 检测浏览器状态
+3. 根据全部配置文件的待执行站点统一判断浏览器状态
+   ├─ 没有待执行站点 → 结束
    ├─ 已运行 → 直接连接
    └─ 未运行 → 通过 supervisord 启动
     ↓
-4. 检查是否有遗留标签页
+4. 按配置文件依次执行；每个站点检查是否有遗留标签页
    ├─ 存在 → 跳过（等待人工处理）
    ├─ 不存在 && status==0 → 新建标签页开始处理
    ├─ 不存在 && status!=0 && retry=true → 新建标签页开始处理（重试）
@@ -428,15 +446,17 @@ cat config/app/config.yaml
    ├─ 失败 & retry=true → 关闭标签页, status++
    └─ 失败 & retry=false → 保留标签页, status++
     ↓
-8. 检查是否需要关闭浏览器
-   └─ 浏览器是本次启动的且所有筛选后的站点都已完成 → 关闭浏览器
+7. 该配置文件中的全部站点执行完毕后，立即保存该配置文件到原路径
+    ↓
+8. 所有配置文件执行完毕后，检查是否需要关闭浏览器
+   └─ 浏览器是本次启动的，且所有配置文件中筛选后的站点都没有失败不重试的站点 → 关闭浏览器
 ```
 
 ## 安全注意事项
 
 1. **密码管理**：请修改默认 VNC 密码（VNC_PASS），supervisord 认证信息仅用于容器间通讯。
 2. **端口暴露**：非调试情况下请勿暴露 9001 和 9222 端口。
-3. **配置文件**：`./config/chromium-data` 包含浏览器认证信息，建议限制权限；`config.yaml` 本身不应包含账号密码（登录态保存在浏览器 Profile 中）。
+3. **配置文件**：`./config/chromium-data` 包含浏览器认证信息，建议限制权限；配置目录 `config/app/config/` 下的 YAML 文件本身不应包含账号密码（登录态保存在浏览器 Profile 中）。
 4. **验证码处理**：遇到失败时保留标签页，等待人工处理。
 5. **页面脚本**：所有 action 脚本在页面上下文执行，注意不要在配置中硬编码敏感信息。
 
