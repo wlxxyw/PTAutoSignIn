@@ -192,6 +192,13 @@ async function executeSiteActions(site, browserManager, triedToDay) {
         log(`站点 ${site.domain} 签到失败，关闭标签页等待重试`);
     } else if (isNetErr) {
         log(`站点 ${site.domain} 签到网络异常，关闭标签页等待重试`);
+        // 备份原始 retry 配置（避免多次网络错误覆盖备份），临时开启自动重试，
+        // 防止下一轮被误判为“已人工处理”
+        if (!Object.prototype.hasOwnProperty.call(site, '_retry')) {
+            // 统一转成布尔值，避免 retry 字段省略时备份为 undefined 无法持久化
+            site._retry = !!site.retry;
+        }
+        site.retry = true;
         await tabManager.closeTab(tabConnection, newTab.id);
     } else {
         log(`站点 ${site.domain} 签到失败，保留标签页等待人工处理`);

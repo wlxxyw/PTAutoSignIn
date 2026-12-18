@@ -40,6 +40,7 @@
 | status | number | 是 | `0` 表示成功；正数表示连续失败次数。程序自动维护，新站点填 `0` |
 | pause | boolean | 是 | `true` 跳过该站点。站点过期时程序会自动置为 `true` |
 | retry | boolean | 否 | 失败后的策略，见 §2.1 |
+| _retry | boolean | 否 | 内部字段，自动维护，**不要手写**：网络类错误且!retry时备份原始 `retry`，并临时将 `retry` 置为 `true`；站点成功后自动恢复 `retry = _retry` 并移除本字段 |
 | expireDate | string | 否 | 过期日期，到期自动 `pause: true` 并发送通知。⚠️ 当前实现是与 `date` 相同格式的**字符串比较**，月份位数不同时存在比较缺陷（如 `9/x` 与 `10/x`），谨慎依赖 |
 | lastFailNotifyDate | string | 否 | 上次发送失败通知的日期，程序自动维护，**无需手写** |
 | actions | array | 是 | 签到操作序列，见 §3 |
@@ -49,7 +50,7 @@
 - `retry: true`：流程失败 → **关闭标签页** → 下一轮调度重新执行完整流程。适合可全自动重试的站点；含验证码/人机验证的站点建议开启。
 - `retry: false`（或省略）：流程失败 → **保留标签页**，等待人工通过 VNC 处理。人工处理完成后**关闭该标签页**，下一轮运行时程序发现「当天失败过 + 无残留标签页」，会自动将该站点标记为成功。
 - 补充：只要浏览器中存在 URL 包含 `domain` 的标签页，该站点在该轮都会被跳过并按失败计（这正是「保留标签页等人工作业」机制的实现方式）。
-- **例外（网络类错误）**：`goto` 等步骤遇到 `net::ERR_NAME_NOT_RESOLVED`、`net::ERR_CONNECTION_*`、`net::ERR_INTERNET_DISCONNECTED` 等网络错误时，**不受 `retry: false` 限制**，程序会按 `retry: true` 的策略（关闭标签页）处理。
+- **例外（网络类错误）**：`goto` 等步骤遇到 `net::ERR_NAME_NOT_RESOLVED`、`net::ERR_CONNECTION_*`、`net::ERR_INTERNET_DISCONNECTED` 等网络错误时，**不受 `retry: false` 限制**：程序会将原始 `retry` 备份到内部字段 `_retry`（已有备份时保留首次备份，避免被后续网络错误覆盖），并临时将 `retry` 置为 `true`，随后关闭标签页并计入失败，等待下一轮定时任务重试，避免下一轮被误判为「已人工处理」。站点成功后程序会自动恢复 `retry = _retry` 并移除 `_retry` 字段；`_retry` 由程序自动维护，**不要手写**。
 
 ### 2.2 执行/跳过判定
 
@@ -271,7 +272,7 @@ actions:
 10. 含验证码/人机验证的站点设 `retry: true`，并用 `switch` 实现「无验证码直接过 / 有验证码走处理分支」
 11. 值中含 `#`（YAML 注释符）、`:` 等特殊字符的选择器/字符串必须用引号包裹（如 `- wait: '#nav_block'`）
 12. 多行脚本使用 `|` 或 `|-` 块标量；注意 YAML 缩进
-13. 生成的配置追加到 `config.yaml` 数组末尾即可，不要手写修改程序维护的运行字段（date/status/lastFailNotifyDate）
+13. 生成的配置追加到 `config.yaml` 数组末尾即可，不要手写修改程序维护的运行字段（date/status/lastFailNotifyDate/_retry）
 14. 复用 `config.example.yaml` 中已验证的模式，不要发明新的 action 类型
 15. 配置完成后可手动触发验证：`docker exec -it manager sh -c "cd /app && node ./main.js"`，并在 `config.yaml` 中观察 `status` 变化
 
@@ -288,6 +289,7 @@ actions:
 | QIYEWEIXIN_MSG_API | - | 企业微信群机器人 Webhook（POST `{msgtype:'text',text:{content}}`） |
 
 失败通知触发条件：站点失败、当前时间 ≥ 12:00、且当天未通知过（由 `lastFailNotifyDate` 去重）。
+网络类错误时程序会备份 `retry` 到 `_retry`、临时开启 `retry` 并关闭标签页，按失败计数后由下一轮定时任务重新执行；站点成功后恢复原 `retry` 并移除 `_retry`。详见 §2.1 例外。
 
 ## 8. 提示词模板（用户直接复制使用）
 

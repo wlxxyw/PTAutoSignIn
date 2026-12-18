@@ -28,6 +28,11 @@ export function updateSiteStatus(site, success) {
     site.date = getTodayDate();
     if (success) {
         site.status = 0;
+        // 站点成功后恢复网络错误时临时开启的 retry 配置
+        if (Object.prototype.hasOwnProperty.call(site, '_retry')) {
+            site.retry = site._retry;
+            delete site._retry;
+        }
     } else {
         site.status = (site.status || 0) + 1;
     }

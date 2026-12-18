@@ -161,7 +161,8 @@
 | date | string | 是 | 最后执行日期（容器内 `toLocaleDateString()` 格式，如 `10/16/2026`；新站点留空 `""`）。当天且 status==0 时跳过 |
 | status | number | 是 | 签到状态 (0=成功, >0=连续失败次数，自动维护) |
 | pause | boolean | 是 | 是否暂停签到（站点过期时自动置 true） |
-| retry | boolean | 否 | 是否重试失败任务：<br/>`true` 失败后关闭标签页，下次执行重新进行完整流程<br/>`false` 失败后保留标签页，等待人工 VNC 处理；人工关闭该标签页后，下次执行自动将该站点标记为成功<br/>**例外**：网络类错误（如 `net::ERR_NAME_NOT_RESOLVED`、连接被拒/超时等）即使 `retry: false` 也会关闭标签页，按失败计数并在下一轮定时任务中重试（本轮不会额外重跑） |
+| retry | boolean | 否 | 是否重试失败任务：<br/>`true` 失败后关闭标签页，下次执行重新进行完整流程<br/>`false` 失败后保留标签页，等待人工 VNC 处理；人工关闭该标签页后，下次执行自动将该站点标记为成功<br/>**例外**：网络类错误（如 `net::ERR_NAME_NOT_RESOLVED`、连接被拒/超时等）即使 `retry: false` 也会关闭标签页，按失败计数并在下一轮定时任务中重试（本轮不会额外重跑）。处理期间会临时将 `retry` 置为 `true`，详见 `_retry` 字段 |
+| _retry | boolean | 否 | 网络类错误时且!retry时自动备份原始 `retry` 的内部字段（自动维护，无需手写）：网络异常时临时将 `retry` 置为 `true`，站点成功后自动恢复 `retry = _retry` 并移除本字段 |
 | expireDate | string | 否 | 过期日期（与 date 同格式），到期自动 pause 并发送通知 |
 | lastFailNotifyDate | string | 否 | 上次失败通知日期（自动维护，防止重复通知，无需手写） |
 | actions | array | 是 | 签到操作列表 |
@@ -418,8 +419,9 @@ cat config/app/config.yaml
    ├─ cdp: 模拟鼠标/键盘等原生操作
    └─ check/ccheck: 验证结果
    ※ 遇到网络类错误（net::ERR_NAME_NOT_RESOLVED、连接被拒/超时等）时，即使 retry=false
-     也会关闭标签页并按失败计数，不受 retry=false 的人工兜底限制；本轮不会额外重跑，
-     等待下一轮定时任务调度时重试
+     也会关闭标签页并按失败计数；程序会备份原 retry 到 _retry 并临时将 retry 置为 true，
+     避免下一轮被误判为已人工处理。本轮不会额外重跑，等待下一轮定时任务重试；
+     站点成功后自动恢复 retry 并移除 _retry 字段
     ↓
 6. 更新站点状态，date=今天
    ├─ 成功 → 关闭标签页, status=0
