@@ -1,0 +1,4 @@
+# 本地开发（npx wrangler dev）时复制为 .dev.vars 并填写。
+# 线上部署请使用 wrangler secret put，不要把真实密钥提交到仓库。
+AUTH_SECRET="replace-with-a-random-auth-secret"
+TOTP_SECRET_BASE32="REPLACE_WITH_BASE32_TOTP_SECRET"

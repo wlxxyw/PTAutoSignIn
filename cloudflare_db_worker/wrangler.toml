@@ -1,0 +1,19 @@
+# Cloudflare Worker 配置：通过签名代理向 D1 写入签到日志
+name = "pt-auto-signin-db"
+main = "worker.js"
+compatibility_date = "2026-12-18"
+
+# 执行 `npx wrangler d1 create pt_auto_signin` 后，将返回的 database_id 填到这里
+[[d1_databases]]
+binding = "DB"
+database_name = "pt_auto_signin"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# 每 10 分钟检查并清理过期 nonce（worker.js 中 scheduled 会删除 10 分钟前的记录）
+[triggers]
+crons = ["*/10 * * * *"]
+
+# 说明：
+# AUTH_SECRET 与 TOTP_SECRET_BASE32 属于敏感信息，不写入本文件，
+# 请通过 `npx wrangler secret put AUTH_SECRET` 和
+# `npx wrangler secret put TOTP_SECRET_BASE32` 配置。

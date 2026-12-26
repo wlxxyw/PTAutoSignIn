@@ -8,6 +8,8 @@ import { log, sleep, getTodayDate, isNetworkError } from './utils.js';
 import { BrowserManager } from './browserManager.js';
 import { ActionExecutor } from './actionExecutor.js';
 import { filterSites, updateSiteStatus } from './siteFilter.js';
+import { SqlClient } from './db.js';
+import { dbLog } from './dbLogger.js';
 
 //从环境变量中获取配置
 const BROWSER_CDP = `http://localhost:${process.env.BROWSER_PORT}`;
@@ -19,6 +21,10 @@ const WAIT_CHECK_INTERVAL = parseInt(process.env.WAIT_CHECK_INTERVAL || '2000');
 const MAX_CONCURRENT_SITES = parseInt(process.env.MAX_CONCURRENT_SITES || '3');
 const GOTIFY_MSG_API = process.env.GOTIFY_MSG_API;
 const QIYEWEIXIN_MSG_API = process.env.QIYEWEIXIN_MSG_API;
+
+const DB_AUTH_SECRET = process.env.DB_AUTH_SECRET;
+const DB_TOTP_SECRET_BASE32 = process.env.DB_TOTP_SECRET_BASE32;
+const DB_BASE_URL = process.env.DB_BASE_URL;
 //固定的配置
 const configDir = './config';
 const SUPERVISORD_PROCESS_NAME = 'browser';
@@ -181,18 +187,20 @@ async function sendNotification(message) {
     }
 }
 
-async function executeSiteActions(site, browserManager, triedToDay) {
+async function executeSiteActions(site, browserManager, triedToDay, db) {
     const tabManager = browserManager.tabManager;
     const existingTab = await tabManager.findTabByUrl(site.domain);
 
     if (existingTab) {
         log(`站点 ${site.domain} 已存在标签页，跳过`);
+        await dbLog(db, "INFO", site.domain, `站点 ${site.domain} 已存在标签页，跳过`);
         return { success: false, closeConnection: null };
     }
 
     // 非retry站点今天已执行失败过，但不存在相关窗口
     if(triedToDay && site.status > 0 && !site.retry &&  !existingTab){
         log(`站点 ${site.domain} 当天已失败过，但浏览器无对应标签页，视为已人工处理并标记为成功`);
+        await dbLog(db, "INFO", site.domain, `站点 ${site.domain} 当天已失败过，但浏览器无对应标签页，视为已人工处理并标记为成功`);
         return { success: true, closeConnection: null };
     }
 
@@ -206,13 +214,15 @@ async function executeSiteActions(site, browserManager, triedToDay) {
         for (const action of site.actions) {
             const success = await actionExecutor.executeAction(action, { timeout: OPERATION_TIMEOUT, interval: WAIT_CHECK_INTERVAL });
             if (!success) {
+                await dbLog(db, "ERROR", site.domain, `操作失败: ${JSON.stringify(action)}`);
                 throw new Error(`操作失败: ${JSON.stringify(action)}`);
             }
         }
-
+        await dbLog(db, "INFO", site.domain, `站点 ${site.domain} 签到成功`);
         log(`站点 ${site.domain} 签到成功`);
         totalSuccess = true;
     } catch (error) {
+        await dbLog(db, "ERROR", site.domain, `站点 ${site.domain} 执行失败:` + error.message);
         log(`站点 ${site.domain} 执行失败:`, error.message);
         isNetErr = (error && error.isNetworkError) || isNetworkError(error);
         totalSuccess = false;
@@ -222,8 +232,10 @@ async function executeSiteActions(site, browserManager, triedToDay) {
         await tabManager.closeTab(tabConnection, newTab.id);
     } else if (!!site.retry) {
         await tabManager.closeTab(tabConnection, newTab.id);
+        await dbLog(db, "ERROR", site.domain, `站点 ${site.domain} 签到失败，关闭标签页等待重试`);
         log(`站点 ${site.domain} 签到失败，关闭标签页等待重试`);
     } else if (isNetErr) {
+        await dbLog(db, "ERROR", site.domain, `站点 ${site.domain} 签到网络异常，关闭标签页等待重试`);
         log(`站点 ${site.domain} 签到网络异常，关闭标签页等待重试`);
         // 备份原始 retry 配置（避免多次网络错误覆盖备份），临时开启自动重试，
         // 防止下一轮被误判为“已人工处理”
@@ -234,13 +246,14 @@ async function executeSiteActions(site, browserManager, triedToDay) {
         site.retry = true;
         await tabManager.closeTab(tabConnection, newTab.id);
     } else {
+        await dbLog(db, "ERROR", site.domain, `站点 ${site.domain} 签到失败，保留标签页等待人工处理`);
         log(`站点 ${site.domain} 签到失败，保留标签页等待人工处理`);
     }
     await browserManager.closeConnection(newTab.webSocketDebuggerUrl);
     return { success: totalSuccess, closeConnection: null };
 }
 
-async function executeWithConcurrencyLimit(tasks, browserManager, limit, onTaskDone = null) {
+async function executeWithConcurrencyLimit(tasks, browserManager, limit, onTaskDone = null, db = null) {
     const results = [];
     const executing = new Set();
     const today = getTodayDate();
@@ -257,11 +270,12 @@ async function executeWithConcurrencyLimit(tasks, browserManager, limit, onTaskD
 
         log(`开始处理站点: ${site.domain} (${configFile.filePath})`);
 
-        const { success } = await executeSiteActions(site, browserManager, site.date === today);
+        const { success } = await executeSiteActions(site, browserManager, site.date === today, db);
 
         // 处理失败通知：只有失败且超过12点，且今天尚未发送过通知时才发送
         if (!success && new Date().getHours() >= 12 && site.lastFailNotifyDate !== today) {
             const notifyMsg = `站点 ${site.domain} 签到失败，请及时人工处理。`;
+            await dbLog(db, "WARN", site.domain, notifyMsg);
             await sendNotification(notifyMsg);
             site.lastFailNotifyDate = today;  // 持久化，避免重复发送
         }
@@ -374,7 +388,24 @@ async function main() {
         }
     };
 
-    await executeWithConcurrencyLimit(siteTasks, browserManager, MAX_CONCURRENT_SITES, onTaskDone);
+    let db = null;
+    if (DB_AUTH_SECRET && DB_TOTP_SECRET_BASE32 && DB_BASE_URL) {
+        try {
+            db = new SqlClient({
+                authSecret: DB_AUTH_SECRET,
+                totpSecretBase32: DB_TOTP_SECRET_BASE32,
+                baseUrl: DB_BASE_URL
+            });
+            log('初始化数据库日志客户端成功');
+        } catch (error) {
+            // 数据库日志属于辅助功能，配置错误不应中断签到任务
+            log('初始化数据库日志客户端失败，将跳过数据库日志:', error.message);
+        }
+    }
+
+    await executeWithConcurrencyLimit(siteTasks, browserManager, MAX_CONCURRENT_SITES, onTaskDone, db);
+
+    saveConfig(config);
 
     await browserManager.closeAll();
 
