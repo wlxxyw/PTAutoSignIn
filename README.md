@@ -94,6 +94,7 @@
         ├── package.json       # 依赖配置
         ├── package-lock.json  # 依赖锁配置文件
         ├── main.js            # 主入口文件
+        ├── debugMode.js       # 交互式调试模式
         ├── browserManager.js  # CDP 浏览器通信模块
         ├── actionExecutor.js  # 操作执行引擎
         ├── siteFilter.js      # 站点筛选逻辑
@@ -385,7 +386,24 @@ docker-compose up -d
 docker exec -it manager sh -c "cd /app && node ./main.js"
 ```
 
-### 5. 定时任务配置
+### 5. 调试模式（可选）
+
+不读取/保存配置文件，通过 CDP 打开新标签页并执行 `goto <url>`，随后进入交互式脚本调试：
+
+```bash
+# BROWSER_PORT 与其他运行参数一样从环境变量读取
+node main.js --debug <url>
+# 容器内
+docker exec -it manager sh -c "cd /app && node ./main.js --debug <url>"
+# 临时指定端口（Windows CMD）
+set BROWSER_PORT=9222 && node main.js --debug <url>
+```
+
+- 输入脚本（按配置文件 `action` 语义执行，自动注入 `$ctx`，`retries=1`），**连续两个空行**结束一次脚本输入并打印返回结果
+- `Ctrl+C` 退出；退出后不会关闭标签页或浏览器
+- CDP 地址沿用原逻辑：`http://localhost:${BROWSER_PORT}`
+
+### 6. 定时任务配置
 
 ```cron
 # 已内置容器内定时任务，无需从主机发起调用
@@ -393,7 +411,7 @@ docker exec -it manager sh -c "cd /app && node ./main.js"
 */30 3-23 * * * cd /app && node ./main.js
 ```
 
-### 6. 查看日志
+### 7. 查看日志
 
 ```bash
 # 查看调度容器日志
@@ -402,7 +420,7 @@ docker-compose logs -f manager
 cat config/app/config/*.yaml config/app/config/*.yml 2>/dev/null
 ```
 
-### 7. VNC 连接（人工处理）
+### 8. VNC 连接（人工处理）
 
 使用 VNC 客户端连接到 `localhost:5900`，密码为 `superpass123!`：
 - 若浏览器未运行，则无需操作。所有任务正常完成后会自动关闭浏览器，降低资源占用。

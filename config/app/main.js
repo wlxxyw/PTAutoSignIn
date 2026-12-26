@@ -8,6 +8,7 @@ import { log, sleep, getTodayDate, isNetworkError } from './utils.js';
 import { BrowserManager } from './browserManager.js';
 import { ActionExecutor } from './actionExecutor.js';
 import { filterSites, updateSiteStatus } from './siteFilter.js';
+import { parseDebugArgs, runDebugMode } from './debugMode.js';
 
 //从环境变量中获取配置
 const BROWSER_CDP = `http://localhost:${process.env.BROWSER_PORT}`;
@@ -389,7 +390,15 @@ async function main() {
     log('自动签到任务完成');
 }
 
-main().catch(error => {
-    log('程序执行出错:', error);
-    process.exit(1);
-});
+const debugOptions = parseDebugArgs(process.argv.slice(2));
+if (debugOptions) {
+    runDebugMode({ ...debugOptions, cdpUrl: BROWSER_CDP }).catch(error => {
+        log('debug 模式运行出错:', error);
+        process.exit(1);
+    });
+} else {
+    main().catch(error => {
+        log('程序执行出错:', error);
+        process.exit(1);
+    });
+}
