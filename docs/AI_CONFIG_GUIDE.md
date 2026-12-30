@@ -71,6 +71,8 @@
 - 脚本运行在**目标页面自身的上下文**中，等价于在 DevTools Console 里执行；可直接 `fetch(...)` 调用站点自身 API（自动携带登录态/Cookie）
 - 使用**原生 JavaScript + DOM API**，**没有 jQuery**（不要写 `$()`, 除非该站点自己引入了jQuery）
 - 脚本被包装为 async 函数执行，可以直接使用 `await`（如 `await new Promise(r => setTimeout(r, 3000))`）
+- 每个标签页都会自动开启 CDP 焦点模拟（`Emulation.setFocusEmulationEnabled`），即使标签页不在前台也按可见/聚焦页面执行，无需手动 `Page.bringToFront`；页面内 `setTimeout`、点击、弹窗关闭、`requestAnimationFrame` 等不会因后台标签页而失效
+- 多行脚本建议使用 YAML 字面块 `|` 而不是折叠块 `>`，避免换行被折叠后破坏 JS 语法（如 `//` 注释、`return` 后的语句等）
 - 可用上下文对象 `$ctx`：由之前 `action` 返回的对象合并而成（见 §4）
 - **脚本抛出异常不会单独报错**，而是被当作「返回 false」处理：`wait/cwait` 继续轮询直到超时，`check/ccheck/action` 判定失败。**务必保证脚本本身没有语法/运行时错误**，否则排错会表现为莫名超时
 

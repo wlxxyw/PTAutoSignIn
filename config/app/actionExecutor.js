@@ -5,6 +5,28 @@ export class ActionExecutor {
         this.domain = domain;
         this.tabConnection = tabConnection;
         this.actionResult = {};
+        this.focusEmulationSupported = true;
+    }
+
+    // 统一在页面上下文执行脚本。
+    // 后台标签页会进入 hidden 状态，导致 rAF/动画暂停、部分点击与定时器行为异常；
+    // 每次执行前确保开启焦点模拟，并在导航后也能自动恢复。
+    async #evaluateScript(script) {
+        if (this.focusEmulationSupported && typeof this.tabConnection.enableFocusEmulation === 'function') {
+            const ok = await this.tabConnection.enableFocusEmulation();
+            if (ok === false) {
+                this.focusEmulationSupported = false;
+            }
+        }
+        return await this.tabConnection.send(
+            "Runtime.evaluate",
+            {
+                "expression": `(async () => { const $ctx = ${JSON.stringify(this.actionResult)}; ${script} })()`,
+                "awaitPromise": true,
+                "returnByValue": true,
+                "userGesture": true
+            }
+        );
     }
 
     async executeAction(action, { timeout = 180000, retries = 3, interval = 2000 } = {}) {
@@ -73,14 +95,7 @@ export class ActionExecutor {
         return await this.#executeWithRetry(
             () => {
                 log(`${domain} action: ${action.data}`);
-                return this.tabConnection.send(
-                    "Runtime.evaluate",
-                    {
-                        "expression": `(async () => { const $ctx = ${JSON.stringify(this.actionResult)}; ${action.data} })()`,
-                        "awaitPromise": true,
-                        "returnByValue": true
-                    }
-                );
+                return this.#evaluateScript(action.data);
             },
             retries,
             interval
@@ -91,14 +106,7 @@ export class ActionExecutor {
         await this.#executeUntilTrue(
             () => {
                 log(`${domain} wait: ${action.data}`);
-                return this.tabConnection.send(
-                    "Runtime.evaluate",
-                    {
-                        "expression": `(async () => { const $ctx = ${JSON.stringify(this.actionResult)}; ${action.data} })()`,
-                        "awaitPromise": true,
-                        "returnByValue": true
-                    }
-                );
+                return this.#evaluateScript(action.data);
             },
             timeout,
             interval
@@ -110,14 +118,7 @@ export class ActionExecutor {
         return await this.#executeWithRetry(
             () => {
                 log(`${domain} action: ${action.data}`);
-                return this.tabConnection.send(
-                    "Runtime.evaluate",
-                    {
-                        "expression": `(async () => { const $ctx = ${JSON.stringify(this.actionResult)}; ${action.data} })()`,
-                        "awaitPromise": true,
-                        "returnByValue": true
-                    }
-                );
+                return this.#evaluateScript(action.data);
             },
             retries,
             interval

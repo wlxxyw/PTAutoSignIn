@@ -44,6 +44,19 @@ export class TabConnection {
         });
     }
 
+    // 让后台标签页在页面层表现为“前台/聚焦”状态：
+    // 页面 visibilityState 变为 visible，避免 requestAnimationFrame、CSS 动画、
+    // 依赖 visibility/focus 的交互逻辑在后台标签页中失效。
+    async enableFocusEmulation() {
+        try {
+            await this.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+            return true;
+        } catch (error) {
+            log('开启后台标签页焦点模拟失败:', error.message);
+            return false;
+        }
+    }
+
     async send(method, params = {}) {
         if (!this.connected || !this.ws) {
             throw new Error('WebSocket 未连接');
@@ -125,6 +138,7 @@ export class BrowserManager {
         if (!connection || !connection.connected) {
             connection = new TabConnection(webSocketDebuggerUrl);
             await connection.connect();
+            await connection.enableFocusEmulation();
             this.connections.set(webSocketDebuggerUrl, connection);
         }
         

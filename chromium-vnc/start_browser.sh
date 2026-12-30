@@ -10,7 +10,7 @@ BASE_ARGS="--no-sandbox \
           --disable-background-timer-throttling \
           --disable-renderer-backgrounding \
           --disable-backgrounding-occluded-windows \
-          --disable-features=TranslateUI \
+          --disable-features=TranslateUI,IntensiveWakeUpThrottling,CalculateNativeWinOcclusion \
           about:blank"
 
 PROXY_ARG=""

@@ -118,6 +118,7 @@
 执行签到操作引擎：
 - 支持 9 种操作类型：goto、action、wait、cwait、check、ccheck、switch、loop、cdp
 - 脚本在页面上下文中以原生 JavaScript（支持 async/await）执行
+- 每个标签页自动启用 CDP 焦点模拟并携带 `userGesture`，后台标签页也会按前台/可见页面执行（避免弹窗关闭失败、定时器/rAF 异常等）
 - 支持 `$ctx` 上下文：action 返回的对象会合并进 `$ctx`，供后续脚本与 cdp 的 `{{}}` 占位符引用
 - wait/cwait 超时控制（默认 180 秒，`OPERATION_TIMEOUT`；实际生效范围限制为 60~300 秒）
 - goto/CDP 等传输错误默认重试 3 次（重试次数限制 1~10 次，间隔指数退避）
